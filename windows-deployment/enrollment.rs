@@ -8,6 +8,22 @@ fn dialo_enrollment_message(text: &str, style: UINT) -> c_int {
     unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), style | MB_SETFOREGROUND) }
 }
 
+fn confirm_dialo_enrollment() -> bool {
+    dialo_enrollment_message(
+        "Deseja ativar o acesso remoto com senha permanente neste computador? \
+         Continue se o responsável pelo computador autorizou esse acesso.",
+        MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+    ) == IDYES
+}
+
+fn dialo_enrollment_is_pending(subkey: &str) -> bool {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(subkey.trim_start_matches(HKLM_PREFIX))
+        .and_then(|key| key.get_value::<u32, _>(DIALO_PASSWORD_PENDING))
+        .ok()
+        == Some(1)
+}
+
 pub(crate) fn complete_dialo_enrollment(show_dialog: bool) -> ResultType<()> {
     use windows::Win32::{
         Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE},
@@ -36,16 +52,6 @@ pub(crate) fn complete_dialo_enrollment(show_dialog: bool) -> ResultType<()> {
         }
         return Ok(());
     }
-    if show_dialog
-        && dialo_enrollment_message(
-            "Deseja ativar o acesso remoto com senha permanente neste computador? \
-             Continue se o responsável pelo computador autorizou esse acesso.",
-            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
-        ) != IDYES
-    {
-        return Ok(());
-    }
-
     let (id, password) = apply_dialo_enrollment(&key)?;
     if show_dialog {
         dialo_enrollment_message(

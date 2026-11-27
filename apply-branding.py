@@ -271,6 +271,16 @@ def source_changes(root, company, host, key):
              '    if get_windows_installer_state(&installed_subkey)? == Some(true) {', 1),
             ('    for value in [&path, &exe, &cur_exe] {',
              '    for value in [&path, &exe, &cur_exe, &previous_exe] {', 1),
+            ('    let shortcut_icon_location = get_custom_icon(&path, &cur_exe);',
+             '''    if !silent
+        && !config::is_outgoing_only()
+        && Config::get_option("stop-service") != "Y"
+        && (!Path::new(&previous_exe).is_file() || dialo_enrollment_is_pending(&installed_subkey))
+        && !confirm_dialo_enrollment()
+    {
+        return Ok(());
+    }
+    let shortcut_icon_location = get_custom_icon(&path, &cur_exe);''', 1),
             ('    // Remember to check if \x60update_me\x60 need to be changed if changing the \x60cmds\x60.\n',
              r'''    // Check the previous installation before the standard installer removes it.
     let (check_enrollment, mark_enrollment, finish_enrollment) = if config::is_outgoing_only()
