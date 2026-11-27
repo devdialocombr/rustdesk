@@ -1,0 +1,351 @@
+name: Build do cliente personalizado
+
+on:
+  workflow_dispatch:
+    inputs:
+      android:
+        description: Compilar também o APK Android ARM64
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cliente-personalizado-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTDESK_REF: 95cca3f661f635b3cc85c04935fe8d96d8f432ef # 1.5.3
+  RUSTDESK_VERSION: 1.5.3
+  RUST_VERSION: '1.75'
+  FLUTTER_VERSION: '3.24.5'
+  VCPKG_REF: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+  VCPKG_BINARY_SOURCES: clear;default,readwrite
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  prepare:
+    name: Aplicar marca e gerar bridge Flutter
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Baixar a configuração do fork
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          path: kit
+          persist-credentials: false
+
+      - name: Baixar o código oficial fixado
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.RUSTDESK_REF }}
+          path: source
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Validar e aplicar a personalização
+        env:
+          APP_COMPANY_NAME: ${{ vars.APP_COMPANY_NAME }}
+          RENDEZVOUS_SERVER: ${{ vars.RENDEZVOUS_SERVER }}
+          RS_PUB_KEY: ${{ vars.RS_PUB_KEY }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/branding"
+          "$RUNNER_TEMP/branding/bin/python" -m pip install Pillow==12.2.0
+          "$RUNNER_TEMP/branding/bin/python" kit/apply-branding.py --source source
+
+      - name: Instalar dependências do gerador
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: source
+          prefix-key: custom-bridge
+          cache-bin: true
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.22.3'
+          cache: true
+
+      - name: Gerar bindings Rust e Dart
+        working-directory: source
+        run: |
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
+          cp flutter/pubspec.yaml "$RUNNER_TEMP/branded-pubspec.yaml"
+          # O gerador oficial usa Flutter 3.22.3 com esta versão de extended_text.
+          sed -i 's/extended_text: 14.0.0/extended_text: 13.0.0/' flutter/pubspec.yaml
+          (cd flutter && flutter pub get)
+          flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp flutter/macos/Runner/bridge_generated.h flutter/ios/Runner/bridge_generated.h
+          mv "$RUNNER_TEMP/branded-pubspec.yaml" flutter/pubspec.yaml
+          git restore -- flutter/pubspec.lock
+
+      - name: Empacotar o código-fonte correspondente
+        working-directory: source
+        run: |
+          mkdir -p custom-build/branding
+          cp ../kit/apply-branding.py ../kit/.github/workflows/build-custom-client.yml custom-build/
+          cp ../kit/branding/{README.md,icon.png,logo.svg,windows.ico,macos.icns,windows-splash.png,android-foreground.png,android-notification.png} custom-build/branding/
+          printf 'RustDesk %s (%s) personalizado em %s\n' \
+            "$RUSTDESK_VERSION" "$RUSTDESK_REF" "$(date -u +%F)" > custom-build/MODIFICATIONS.txt
+          git ls-files -z --recurse-submodules > "$RUNNER_TEMP/rustdesk-files"
+          printf '%s\0' custom-build src/bridge_generated.rs src/bridge_generated.io.rs \
+            flutter/lib/generated_bridge.dart flutter/lib/generated_bridge.freezed.dart \
+            flutter/macos/Runner/bridge_generated.h flutter/ios/Runner/bridge_generated.h \
+            >> "$RUNNER_TEMP/rustdesk-files"
+          tar --null -T "$RUNNER_TEMP/rustdesk-files" -czf "../rustdesk-${RUSTDESK_VERSION}-custom-source.tar.gz"
+
+      - name: Disponibilizar código-fonte
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: codigo-fonte-personalizado
+          path: rustdesk-*-custom-source.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  build:
+    name: Compilar ${{ matrix.platform }}
+    needs: prepare
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || matrix.platform == 'linux' && 'ubuntu-22.04' || 'ubuntu-24.04' }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.android && '["windows", "linux", "android"]' || '["windows", "linux"]') }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: codigo-fonte-personalizado
+          path: ${{ runner.temp }}/rustdesk-source
+
+      - name: Extrair fonte e preparar cache
+        shell: bash
+        env:
+          SOURCE_ARTIFACT: ${{ runner.temp }}/rustdesk-source
+          BINARY_CACHE: ${{ runner.temp }}/vcpkg-binary-cache
+        run: |
+          cache_dir="$BINARY_CACHE"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            SOURCE_ARTIFACT="$(cygpath -u "$SOURCE_ARTIFACT")"
+            cache_dir="$(cygpath -u "$BINARY_CACHE")"
+          fi
+          tar -xzf "$SOURCE_ARTIFACT/rustdesk-${RUSTDESK_VERSION}-custom-source.tar.gz"
+          mkdir -p "$cache_dir"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$BINARY_CACHE" >> "$GITHUB_ENV"
+
+      - name: Liberar espaço e instalar dependências Linux
+        if: matrix.platform == 'linux'
+        run: |
+          sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang libclang-dev llvm-dev nasm ninja-build \
+            pkg-config libgtk-3-dev libayatana-appindicator3-dev libasound2-dev libpulse-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libva-dev libssl-dev \
+            libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev libxfixes-dev \
+            libwayland-dev wayland-protocols libgl1-mesa-dev
+
+      - name: Instalar dependências Android
+        if: matrix.platform == 'android'
+        run: |
+          sudo rm -rf /opt/ghc /usr/share/dotnet
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev nasm ninja-build pkg-config \
+            gcc-multilib g++-multilib libva-dev libunwind-dev openjdk-17-jdk-headless
+          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> "$GITHUB_ENV"
+          echo "/usr/lib/jvm/java-17-openjdk-amd64/bin" >> "$GITHUB_PATH"
+
+      - name: Instalar LLVM no Windows
+        if: matrix.platform == 'windows'
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2
+        with:
+          version: '15.0.6'
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: ${{ matrix.platform == 'android' && 'aarch64-linux-android' || matrix.platform == 'windows' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu' }}
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: custom-client-${{ matrix.platform }}
+          cache-bin: true
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Aplicar o patch Flutter do RustDesk
+        shell: bash
+        run: |
+          flutter_root="$(dirname "$(dirname "$(command -v flutter)")")"
+          patch="$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          if ! git -C "$flutter_root" apply --reverse --check "$patch" 2>/dev/null; then
+            git -C "$flutter_root" apply "$patch"
+          fi
+
+      - name: Compatibilizar o engine Windows com o RustDesk
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          flutter precache --windows
+          $archive = "$env:RUNNER_TEMP/windows-x64-release.zip"
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile $archive
+          $expected = 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'SHA256 do engine Flutter diferente do esperado'
+          }
+          $flutterBin = Split-Path (Get-Command flutter).Source
+          $engine = Join-Path $flutterBin 'cache/artifacts/engine/windows-x64-release'
+          Expand-Archive -Path $archive -DestinationPath $engine -Force
+
+      - name: Instalar NDK Android
+        if: matrix.platform == 'android'
+        id: ndk
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        with:
+          ndk-version: r28c
+          add-to-path: true
+
+      - name: Cache de bibliotecas nativas
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-binary-cache
+          key: custom-vcpkg-${{ matrix.platform }}-${{ env.VCPKG_REF }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}
+
+      - name: Preparar vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: ${{ runner.temp }}/rustdesk-vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_REF }}
+
+      - name: Compilar bibliotecas nativas
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.platform == 'windows' && 'x64-windows-static' || 'x64-linux' }}
+        run: |
+          cmake_env="$RUNNER_TEMP/vcpkg-cmake"
+          python -m venv "$cmake_env"
+          vcpkg="$VCPKG_ROOT/vcpkg"
+          if [[ "$PLATFORM" == windows ]]; then
+            cmake_bin="$(cygpath -u "$cmake_env")/Scripts"
+            vcpkg="$(cygpath -u "$VCPKG_ROOT")/vcpkg.exe"
+          else
+            cmake_bin="$cmake_env/bin"
+          fi
+          "$cmake_bin/python" -m pip install cmake==4.3.0
+          export PATH="$cmake_bin:$PATH"
+          if [[ "$PLATFORM" == android ]]; then
+            ./flutter/build_android_deps.sh arm64-v8a
+          else
+            "$vcpkg" install --triplet "$VCPKG_DEFAULT_HOST_TRIPLET" \
+              --x-install-root="$VCPKG_ROOT/installed" --clean-after-build
+          fi
+
+      - name: Compilar cliente Windows x64
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: python ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+
+      - name: Preparar MSBuild para o componente auxiliar
+        if: matrix.platform == 'windows'
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Compilar componente auxiliar Windows
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          # Mesma revisão e configuração do workflow upstream de RustDeskTempTopMostWindow.
+          $helper = "$env:RUNNER_TEMP/RustDeskTempTopMostWindow"
+          git clone https://github.com/rustdesk-org/RustDeskTempTopMostWindow $helper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $helper checkout --detach ecd8d6a139eee76845ea66423fb739af450fda90
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild "$helper/WindowInjection/WindowInjection.vcxproj" -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$helper/WindowInjection/x64/Release/WindowInjection.dll" flutter/build/windows/x64/runner/Release/
+
+      - name: Empacotar e verificar o instalador EXE
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          python -m pip install -r libs/portable/requirements.txt
+          (
+            cd libs/portable
+            python generate.py -f ../../flutter/build/windows/x64/runner/Release/ \
+              -o . -e ../../flutter/build/windows/x64/runner/Release/rustdesk.exe -l 6
+          )
+          mkdir -p dist
+          cp target/release/rustdesk-portable-packer.exe "dist/suporte-${RUSTDESK_VERSION}-windows-x64-install.exe"
+
+      - name: Compilar e verificar o DEB amd64
+        if: matrix.platform == 'linux'
+        env:
+          DEB_ARCH: amd64
+        run: |
+          sed -i 's/\["cdylib", "staticlib", "rlib"\]/["cdylib"]/' Cargo.toml
+          cargo build --locked --lib --features hwcodec,flutter,unix-file-copy-paste --release
+          python3 ./build.py --flutter --skip-cargo
+          mkdir -p dist
+          mv "rustdesk-${RUSTDESK_VERSION}.deb" "dist/suporte-${RUSTDESK_VERSION}-linux-amd64.deb"
+          dpkg-deb --info "dist/suporte-${RUSTDESK_VERSION}-linux-amd64.deb"
+
+      - name: Compilar e verificar o APK ARM64
+        if: matrix.platform == 'android'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          cargo install cargo-ndk --version 3.1.2 --locked
+          ./flutter/ndk_arm64.sh
+          native_dir=flutter/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$native_dir"
+          cp target/aarch64-linux-android/release/liblibrustdesk.so "$native_dir/librustdesk.so"
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$native_dir/"
+          sed -i 's/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/' flutter/android/gradle.properties
+          sed -i 's/signingConfig signingConfigs.release/signingConfig signingConfigs.debug/' flutter/android/app/build.gradle
+          (cd flutter && flutter build apk --release --target-platform android-arm64 --split-per-abi)
+          mkdir -p dist
+          mv flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/suporte-${RUSTDESK_VERSION}-android-arm64.apk"
+          build_tools="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          "$build_tools" verify "dist/suporte-${RUSTDESK_VERSION}-android-arm64.apk"
+
+      - name: Gerar SHA256 do instalador
+        shell: bash
+        run: |
+          cd dist
+          sha256sum suporte-* > SHA256SUMS.txt
+
+      - name: Publicar instalador nos Artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: suporte-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
