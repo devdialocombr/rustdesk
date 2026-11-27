@@ -186,6 +186,9 @@ def source_changes(root, company, host, key):
     display_fn = f"pub fn get_display_name() -> String {{\n    {app_literal}.to_owned()\n}}"
     host_value = f"{host}:21116"
     relay_value = f"{host}:21117"
+    enrollment = (Path(__file__).resolve().parent / "windows-deployment" / "enrollment.rs").read_text(
+        encoding="utf-8"
+    )
 
     rules = {
         "libs/hbb_common/src/config.rs": [
@@ -218,6 +221,14 @@ def source_changes(root, company, host, key):
              "crate::platform::wide_string(&crate::get_display_name())", 1),
         ],
         "src/core_main.rs": [
+            ("pub enum CoreMainAction {", enrollment + "\npub enum CoreMainAction {", 1),
+            ('            } else if args[0] == "--silent-install" {',
+             '            } else if args.len() == 1 && args[0] == "--dialo-provision-password" {\n'
+             '                if let Err(err) = provision_permanent_password() {\n'
+             '                    eprintln!("{err}");\n'
+             '                }\n'
+             '                return None;\n'
+             '            } else if args[0] == "--silent-install" {', 1),
             ("&crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,\n            &crate::get_app_name(),",
              "&crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,\n            &crate::get_display_name(),", 1),
         ],
@@ -227,6 +238,7 @@ def source_changes(root, company, host, key):
             ('ProductName = "RustDesk"', f"ProductName = {app_literal}", 1),
             ('FileDescription = "RustDesk Remote Desktop"', f"FileDescription = {app_literal}", 1),
             ('\nname = "RustDesk"\nidentifier', f"\nname = {app_literal}\nidentifier", 1),
+            ('    "Win32_System_Com",', '    "Win32_System_Com",\n    "Win32_System_Console",', 1),
         ],
         "flutter/pubspec.yaml": [
             ("description: Your Remote Desktop Software", f"description: {app_literal}", 1),

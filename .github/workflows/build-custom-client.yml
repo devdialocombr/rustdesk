@@ -111,6 +111,7 @@ jobs:
           mkdir -p custom-build/branding
           cp ../kit/apply-branding.py ../kit/.github/workflows/build-custom-client.yml custom-build/
           cp ../kit/branding/{README.md,icon.png,logo.svg,windows.ico,macos.icns,windows-splash.png,android-foreground.png,android-notification.png} custom-build/branding/
+          cp -r ../kit/windows-deployment custom-build/
           printf 'RustDesk %s (%s) personalizado em %s\n' \
             "$RUSTDESK_VERSION" "$RUSTDESK_REF" "$(date -u +%F)" > custom-build/MODIFICATIONS.txt
           git ls-files -z --recurse-submodules > "$RUNNER_TEMP/rustdesk-files"
@@ -317,6 +318,22 @@ jobs:
           )
           mkdir -p dist
           cp target/release/rustdesk-portable-packer.exe "dist/suporte-${RUSTDESK_VERSION}-windows-x64-install.exe"
+
+      - name: Empacotar o instalador com senha individual
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'O teste de instalação precisa de um runner Windows elevado'
+          }
+          $serviceExe = Join-Path $env:ProgramFiles 'RustDesk\rustdesk.exe'
+          New-NetFirewallRule -DisplayName 'Diálo installer test isolation' -Direction Outbound -Program $serviceExe -Action Block | Out-Null
+          $env:GOBIN = Join-Path $env:RUNNER_TEMP 'dialo-installer-tools'
+          $env:Path = "$env:GOBIN;$env:Path"
+          go install github.com/akavel/rsrc@v0.10.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python custom-build/windows-deployment/build-installer.py --client flutter/build/windows/x64/runner/Release --icon custom-build/branding/windows.ico --output "dist/suporte-${env:RUSTDESK_VERSION}-windows-x64-senha-individual.exe" --test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compilar e verificar o DEB amd64
         if: matrix.platform == 'linux'
