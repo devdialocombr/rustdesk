@@ -221,11 +221,18 @@ def source_changes(root, company, host, key):
              "crate::platform::wide_string(&crate::get_display_name())", 1),
         ],
         "src/core_main.rs": [
-            ("pub enum CoreMainAction {", enrollment + "\npub enum CoreMainAction {", 1),
             ('            } else if args[0] == "--silent-install" {',
-             '            } else if args.len() == 1 && args[0] == "--dialo-provision-password" {\n'
-             '                if let Err(err) = provision_permanent_password() {\n'
-             '                    eprintln!("{err}");\n'
+             '            } else if args.len() == 1\n'
+             '                && matches!(args[0].as_str(), "--dialo-show-password" | "--dialo-provision-password")\n'
+             '            {\n'
+             '                let show_dialog = args[0] == "--dialo-show-password";\n'
+             '                if let Err(err) = platform::complete_dialo_enrollment(show_dialog) {\n'
+             '                    log::warn!("Could not complete Diálo enrollment: {err}");\n'
+             '                    if show_dialog {\n'
+             '                        platform::report_dialo_enrollment_error();\n'
+             '                    } else {\n'
+             '                        return Some(CoreMainAction::ExitFailure(err));\n'
+             '                    }\n'
              '                }\n'
              '                return None;\n'
              '            } else if args[0] == "--silent-install" {', 1),
@@ -256,6 +263,50 @@ def source_changes(root, company, host, key):
              '            .set_icon("../../res/icon.ico")', 1),
         ],
         "src/platform/windows.rs": [
+            ('pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {',
+             enrollment + '\npub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {', 1),
+            ('    let (installed_subkey, _, _, _) = get_install_info();\n'
+             '    if get_windows_installer_state(&installed_subkey)? == Some(true) {',
+             '    let (installed_subkey, _, _, previous_exe) = get_install_info();\n'
+             '    if get_windows_installer_state(&installed_subkey)? == Some(true) {', 1),
+            ('    for value in [&path, &exe, &cur_exe] {',
+             '    for value in [&path, &exe, &cur_exe, &previous_exe] {', 1),
+            ('    // Remember to check if \x60update_me\x60 need to be changed if changing the \x60cmds\x60.\n',
+             r'''    // Check the previous installation before the standard installer removes it.
+    let (check_enrollment, mark_enrollment, finish_enrollment) = if config::is_outgoing_only()
+        || Config::get_option("stop-service") == "Y"
+    {
+        (String::new(), String::new(), String::new())
+    } else {
+        let check = format!(
+            r#"set "RUSTDESK_DIALO_SETUP_PENDING="
+if not exist "{previous_exe}" set "RUSTDESK_DIALO_SETUP_PENDING=1"
+reg query "{installed_subkey}" /v {DIALO_PASSWORD_PENDING} >nul 2>&1 && set "RUSTDESK_DIALO_SETUP_PENDING=1"
+"#
+        );
+        let mark = format!(
+            r#"if defined RUSTDESK_DIALO_SETUP_PENDING (
+    if not exist "{exe}" exit /b 1
+    reg add "{subkey}" /f /v {DIALO_PASSWORD_PENDING} /t REG_DWORD /d 1 >nul
+    if errorlevel 1 exit /b 1
+)
+"#
+        );
+        let finish = if silent {
+            String::new()
+        } else {
+            format!(r#"if defined RUSTDESK_DIALO_SETUP_PENDING start "" /b /wait "{exe}" --dialo-show-password"#)
+        };
+        (check, mark, finish)
+    };
+    // Remember to check if update_me needs to be changed when modifying the install commands.
+''', 1),
+            ('        "\n{uninstall_str}\nchcp 65001\nmd \\"{path}\\"',
+             '        "\n{check_enrollment}\n{uninstall_str}\nchcp 65001\nmd \\"{path}\\"', 1),
+            (r'reg add {subkey} /f /v WindowsInstaller /t REG_DWORD /d 0' + "\n{mk_shortcut_commands}",
+             r'reg add {subkey} /f /v WindowsInstaller /t REG_DWORD /d 0' + "\n{mark_enrollment}\n{mk_shortcut_commands}", 1),
+            ('{import_config}\n{after_install}\n{sleep}',
+             '{import_config}\n{after_install}\n{finish_enrollment}\n{sleep}', 1),
             (r'/v DisplayName /t REG_SZ /d \"{app_name}\"',
              r'/v DisplayName /t REG_SZ /d \"{display_name}\"', 1),
             (r'/v Publisher /t REG_SZ /d \"{app_name}\"',
