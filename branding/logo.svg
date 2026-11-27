@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="warm" x1="0" y1="0" x2="1" y2=".3" gradientUnits="objectBoundingBox">
+      <stop stop-color="#f8eac3"/>
+      <stop offset=".54" stop-color="#ff4051"/>
+      <stop offset="1" stop-color="#fe000b"/>
+    </linearGradient>
+    <linearGradient id="cool" x1=".12" y1="0" x2=".1" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset=".2" stop-color="#6a67c1" stop-opacity="0"/>
+      <stop offset=".85" stop-color="#6a67c1"/>
+      <stop offset="1" stop-color="#756e90"/>
+    </linearGradient>
+    <linearGradient id="orange" x1=".85" y1="0" x2=".15" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset=".42" stop-color="#ff6d01" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ff6d01"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(23 23) scale(.79545) translate(-59 -47)">
+    <path fill="url(#warm)" d="M72 112h55v134H72a13 13 0 0 1-13-13V125a13 13 0 0 1 13-13Z"/>
+    <path fill="url(#orange)" d="M72 112h55v134H72a13 13 0 0 1-13-13V125a13 13 0 0 1 13-13Z"/>
+    <path fill="url(#cool)" opacity=".82" d="M72 112h55v134H72a13 13 0 0 1-13-13V125a13 13 0 0 1 13-13Z"/>
+    <path fill="#0117e7" fill-rule="evenodd" d="M139 47h52a132 132 0 0 1 0 264h-52a13 13 0 0 1-13-13v-52h66V112h-66V60a13 13 0 0 1 13-13Zm137 86a46 46 0 0 0 0 92v-92Z"/>
+  </g>
+</svg>
